@@ -16,8 +16,12 @@ PRINT_MODE = "THERMAL_75x120"
 
 @router.message(Command("start"))
 async def cmd_start(message: types.Message):
+    text = "Привет! Пришлите ZIP или PDF с накладными Kaspi — верну PDF для термопринтера 75×120 мм."
+    if Settings.from_env().inventory_sheet_id:
+        text += ("\n\nОстатки: напишите название товара, ID (c28) или отсканируйте штрих-код. "
+                 "Команды: /ostatok, /itogo, /malo.")
     await message.answer(
-        "Привет! Пришлите ZIP или PDF с накладными Kaspi — верну PDF для термопринтера 75×120 мм.",
+        text,
         # убираем старую клавиатуру выбора у тех, кто пользовался ботом раньше
         reply_markup=types.ReplyKeyboardRemove()
     )

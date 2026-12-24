@@ -1,4 +1,4 @@
-import os, re
+import datetime, logging, os, re
 from dataclasses import dataclass
 
 A4_WIDTH_PT = 595.275590551  # 210 mm
@@ -23,6 +23,13 @@ class Settings:
     monitor_ssl_warn_days: int = 14
     monitor_confirm_seconds: int = 300
     monitor_retry_seconds: int = 30
+    inventory_sheet_id: str | None = None
+    google_service_account_file: str = "service_account.json"
+    owner_ids: frozenset[int] = frozenset()
+    # Заказы Kaspi через Shop API (токен из кабинета продавца).
+    kaspi_api_token: str | None = None
+    kaspi_poll_seconds: int = 300
+    kaspi_sync_from: datetime.datetime | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -38,4 +45,24 @@ class Settings:
             monitor_ssl_warn_days=int(os.getenv("MONITOR_SSL_WARN_DAYS", "14")),
             monitor_confirm_seconds=int(os.getenv("MONITOR_CONFIRM_SECONDS", "300")),
             monitor_retry_seconds=int(os.getenv("MONITOR_RETRY_SECONDS", "30")),
+            inventory_sheet_id=os.getenv("INVENTORY_SHEET_ID") or None,
+            google_service_account_file=os.getenv("GOOGLE_SERVICE_ACCOUNT_FILE") or "service_account.json",
+            owner_ids=frozenset(
+                int(x) for x in os.getenv("OWNER_IDS", "").replace(" ", "").split(",") if x
+            ),
+            kaspi_api_token=os.getenv("KASPI_API_TOKEN", "").strip() or None,
+            kaspi_poll_seconds=int(os.getenv("KASPI_POLL_SECONDS", "300")),
+            kaspi_sync_from=_parse_date(os.getenv("KASPI_SYNC_FROM", "")),
         )
+
+
+def _parse_date(raw: str) -> datetime.datetime | None:
+    """Дата в формате дд.мм.гггг; пустая или кривая строка — None."""
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        return datetime.datetime.strptime(raw, "%d.%m.%Y")
+    except ValueError:
+        logging.getLogger(__name__).warning("KASPI_SYNC_FROM не в формате дд.мм.гггг: %r", raw)
+        return None
