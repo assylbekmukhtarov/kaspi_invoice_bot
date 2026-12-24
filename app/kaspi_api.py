@@ -34,6 +34,7 @@ class OrderLine:
     name: str
     quantity: int
     price: float      # цена за штуку
+    category: str = ""  # категория Kaspi (от неё зависит % комиссии)
 
 
 @dataclass
@@ -86,7 +87,9 @@ def parse_entry(item: dict, included: dict[tuple[str, str], dict]) -> OrderLine:
     price = float(a.get("basePrice") or 0)
     if not price and qty:
         price = float(a.get("totalPrice") or 0) / qty
-    return OrderLine(sku=sku, name=name, quantity=qty, price=price)
+    cat = a.get("category") or {}
+    category = str(cat.get("title") or "") if isinstance(cat, dict) else str(cat)
+    return OrderLine(sku=sku, name=name, quantity=qty, price=price, category=category)
 
 
 class KaspiApi:

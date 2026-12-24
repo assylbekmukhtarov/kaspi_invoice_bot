@@ -82,12 +82,13 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(c["D3"], "c28")
         self.assertEqual(c["G3"], 2)
         self.assertEqual(c["K3"], 25000)
-        self.assertEqual(c["O3"], 1500)
+        # Комиссию считает формула таблицы: бот в столбец O не пишет.
+        self.assertNotIn("O3", c)
         self.assertEqual(c["P3"], 1200)
         self.assertEqual(c["R3"], "Kaspi: Кроссы Kaspi")
         self.assertEqual(c["T3"], "555")
         self.assertIsInstance(c["T3"], str)
-        # Вторая строка: комиссия и доставка только на первой строке заказа.
+        # Вторая строка: доставка только на первой строке заказа.
         self.assertEqual(c["D4"], "c30")
         self.assertEqual(c["K4"], 9990.5)
         self.assertNotIn("O4", c)
@@ -190,7 +191,7 @@ class PlanTests(unittest.TestCase):
     def test_zero_delivery_not_written(self):
         plan = plan_sync(snapshot(), [order("3", [("K-28", "a", 1, 10.0)], delivery=0)], SINCE)
         self.assertNotIn("P2", cells(plan))
-        self.assertIn("O2", cells(plan))
+        self.assertNotIn("O2", cells(plan))
 
 
 class FakeApi:

@@ -46,13 +46,13 @@ JOURNAL_COLUMNS = {
     "article": ("ID", 4),                 # D
     "qty": ("Кол-во, шт", 7),                  # G
     "price": ("Своя цена за шт, ₸", 11),       # K
-    "commission": ("Комиссия Kaspi, ₸", 15),   # O
     "delivery": ("Доставка Kaspi, ₸", 16),     # P
     "comment": ("Комментарий", 18),            # R
     "code": ("Номер заказа Kaspi", 20),        # T
+    "cost": ("Себестоимость за шт (зафикс.), ₸", 22),  # V — себестоимость на момент продажи
 }
-# Столбцы с ARRAYFORMULA в текущей раскладке: E F H I L M N Q S.
-FORMULA_COLUMNS = frozenset({5, 6, 8, 9, 12, 13, 14, 17, 19})
+# Столбцы с ARRAYFORMULA в текущей раскладке: E F H I L M N O Q S.
+FORMULA_COLUMNS = frozenset({5, 6, 8, 9, 12, 13, 14, 15, 17, 19})
 
 
 # ---------- Публичные результаты ----------
@@ -113,6 +113,7 @@ class Snapshot:
     stock: dict[str, float]              # артикул -> остаток всего
     commission: float
     notify: bool
+    costs: dict[str, float] = field(default_factory=dict)  # артикул -> себестоимость за шт
 
 
 @dataclass
@@ -187,11 +188,13 @@ def parse_snapshot(journal_rows: list[list], goods_rows: list[list], stock_rows:
     # Товары: Kaspi SKU -> артикул (в ячейке может быть несколько SKU через запятую)
     sku_map: dict[str, str] = {}
     names: dict[str, str] = {}
+    costs: dict[str, float] = {}
     if goods_rows:
         g_head = [str(h).strip() for h in goods_rows[0]]
         gi_art = g_head.index("ID")
         gi_kaspi = g_head.index("Артикул") if "Артикул" in g_head else None
         gi_name = g_head.index("Название") if "Название" in g_head else None
+        gi_cost = g_head.index("Себестоимость, ₸") if "Себестоимость, ₸" in g_head else None
         for r in goods_rows[1:]:
             r = list(r) + [""] * (len(g_head) - len(r))
             art = str(r[gi_art]).strip()
@@ -199,6 +202,8 @@ def parse_snapshot(journal_rows: list[list], goods_rows: list[list], stock_rows:
                 continue
             if gi_name is not None and str(r[gi_name]).strip():
                 names[art] = str(r[gi_name]).strip()
+            if gi_cost is not None and _number(r[gi_cost]) > 0:
+                costs[art] = _number(r[gi_cost])
             if gi_kaspi is not None:
                 for sku in _split_skus(r[gi_kaspi]):
                     sku_map.setdefault(sku, art)
@@ -232,7 +237,7 @@ def parse_snapshot(journal_rows: list[list], goods_rows: list[list], stock_rows:
     notify = str(setting(2)).strip().lower() not in ("нет", "no", "false", "0")
 
     return Snapshot(columns, journal, last + 1, row_count, sku_map, names, stock,
-                    commission, notify)
+                    commission, notify, costs)
 
 
 # ---------- Чистая логика ----------
@@ -307,10 +312,11 @@ def plan_sync(snap: Snapshot, orders: list[Order], since: dt.datetime) -> Plan:
             put(row, "article", article)
             put(row, "qty", line.quantity)
             put(row, "price", _plain(line.price))
-            if i == 0:
-                put(row, "commission", _plain(snap.commission))
-                if order.delivery_cost > 0:
-                    put(row, "delivery", _plain(order.delivery_cost))
+            # Комиссию Kaspi считает формула таблицы (% из «Настроек»), бот её не пишет.
+            if snap.costs.get(article):
+                put(row, "cost", _plain(snap.costs[article]))
+            if i == 0 and order.delivery_cost > 0:
+                put(row, "delivery", _plain(order.delivery_cost))
             put(row, "comment", f"Kaspi: {line.name}")
             put(row, "code", code)
         shortages = [r for r in results if r.line.quantity > r.stock_before]
@@ -319,6 +325,47 @@ def plan_sync(snap: Snapshot, orders: list[Order], since: dt.datetime) -> Plan:
 
 
 # ---------- Работа с таблицей ----------
+
+SETTINGS_CATEGORY_FIRST_ROW = 11   # таблица «Категория | Комиссия Kaspi, %» в «Настройках»
+DEFAULT_RATE = 0.125                # 10,9% + НДС — ставка большинства категорий Kaspi
+PLACEHOLDER_CATEGORIES = ("", "kaspi")
+
+
+def apply_kaspi_categories(book, categories: dict[str, str]) -> tuple[int, list[str]]:
+    """Проставить товарам категорию Kaspi и завести новые категории в «Настройках».
+
+    categories: {наш ID: категория Kaspi}. Категорию меняем, только если у товара
+    пусто или стоит общая заглушка «Kaspi» — свою категорию владельца не трогаем.
+    Новые категории добавляются в таблицу ставок со ставкой по умолчанию, чтобы
+    владелец сверил её с тарифом. Возвращает (сколько товаров обновлено, новые категории).
+    """
+    goods = book.worksheet(GOODS)
+    values = goods.get_all_values()
+    head = values[0]
+    i_id, i_cat = head.index("ID"), head.index("Категория")
+    updates, used = [], set()
+    for n, r in enumerate(values[1:], start=2):
+        pid = r[i_id].strip() if len(r) > i_id else ""
+        cur = r[i_cat].strip() if len(r) > i_cat else ""
+        new = categories.get(pid)
+        if new and cur.lower() in PLACEHOLDER_CATEGORIES:
+            updates.append({"range": f"{col_letter(i_cat + 1)}{n}", "values": [[new]]})
+            used.add(new)
+        elif cur:
+            used.add(cur)
+    if updates:
+        goods.batch_update(updates, value_input_option="RAW")
+
+    settings = book.worksheet(SETTINGS)
+    first = SETTINGS_CATEGORY_FIRST_ROW
+    existing = [c.strip().lower() for c in settings.col_values(1)[first - 1:]]
+    new_cats = sorted({c for c in categories.values() if c and c.lower() not in existing})
+    if new_cats:
+        start = first + len([c for c in existing if c])
+        settings.update(range_name=f"A{start}:B{start + len(new_cats) - 1}",
+                        values=[[c, DEFAULT_RATE] for c in new_cats], value_input_option="RAW")
+    return len(updates), new_cats
+
 
 class KaspiSync:
     def __init__(self, api: KaspiApi, sheet_id: str, key_file: str, since: dt.datetime):
@@ -360,6 +407,13 @@ class KaspiSync:
             plan = plan_sync(snap, orders, self.since)
             if plan.writes:
                 await asyncio.to_thread(self._write_sync, plan)
+            categories = {r.article: r.line.category
+                          for n in plan.new_orders for r in n.lines if r.line.category}
+            if categories:
+                try:
+                    await asyncio.to_thread(apply_kaspi_categories, self._book(), categories)
+                except Exception:
+                    log.exception("Не удалось обновить категории Kaspi")
             log.info("Kaspi: заказов в окне %d, записано новых %d, отмен %d, без сопоставления SKU %d",
                      len(orders), len(plan.new_orders), len(plan.cancelled), len(plan.unmapped))
             return SyncReport(plan.new_orders, plan.cancelled, plan.unmapped, snap.notify)
