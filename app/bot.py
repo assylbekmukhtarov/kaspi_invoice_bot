@@ -9,6 +9,8 @@ from .purchase_handlers import router as purchase_router
 from .revision_handlers import router as revision_router, daily_summary_loop
 from .stocktake_handlers import router as stocktake_router
 from .sheet_journal import cost_freeze_loop
+from .pricelist_handlers import router as pricelist_router, pricelist_ready
+from .kaspi_pricelist import pricelist_loop
 from .config import Settings
 from .logging_conf import setup_logging
 from dotenv import load_dotenv
@@ -30,6 +32,7 @@ def run():
     dp.include_router(purchase_router)
     dp.include_router(revision_router)
     dp.include_router(stocktake_router)
+    dp.include_router(pricelist_router)
     # Затем учёт: он ловит команды остатков и текстовый поиск, накладные (документы) идут дальше.
     dp.include_router(inventory_router)
     dp.include_router(router)
@@ -48,6 +51,7 @@ def run():
             types.BotCommand(command="myid", description="Мой Telegram ID"),
             types.BotCommand(command="kaspi", description="Проверить заказы Kaspi сейчас"),
             types.BotCommand(command="uvedomleniya", description="Уведомления о заказах Kaspi"),
+            types.BotCommand(command="pricelist", description="Прайс-лист Kaspi: остатки и цены из таблицы"),
         ])
         kaspi_task = None  # ссылка держит задачу живой, пока работает бот
         if get_kaspi_sync(settings) is not None:
@@ -58,10 +62,19 @@ def run():
             # Фиксирует себестоимость в строках «Движений», внесённых вручную в таблице.
             freeze_task = asyncio.create_task(
                 cost_freeze_loop(settings.inventory_sheet_id, settings.google_service_account_file))
+        pricelist_task = None
+        if pricelist_ready(settings) and settings.kaspi_pricelist_file_id:
+            # Остатки и цены из таблицы -> файл на Google Диске, Kaspi забирает его по ссылке раз в час.
+            pricelist_task = asyncio.create_task(pricelist_loop(
+                settings.inventory_sheet_id, settings.google_service_account_file,
+                settings.kaspi_pricelist_file_id, settings.kaspi_company, settings.kaspi_merchant_id,
+                settings.kaspi_store_id, settings.kaspi_pricelist_seconds))
         try:
             await dp.start_polling(bot)
         finally:
             summary_task.cancel()
+            if pricelist_task is not None:
+                pricelist_task.cancel()
             if freeze_task is not None:
                 freeze_task.cancel()
             if kaspi_task is not None:

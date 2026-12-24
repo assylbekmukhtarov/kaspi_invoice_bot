@@ -30,6 +30,12 @@ class Settings:
     kaspi_api_token: str | None = None
     kaspi_poll_seconds: int = 300
     kaspi_sync_from: datetime.datetime | None = None
+    # Прайс-лист Kaspi на Google Диске (остатки и цены из таблицы -> Kaspi)
+    kaspi_pricelist_file_id: str | None = None
+    kaspi_merchant_id: str | None = None
+    kaspi_company: str = ""
+    kaspi_store_id: str = "PP1"
+    kaspi_pricelist_seconds: int = 300
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -53,6 +59,11 @@ class Settings:
             kaspi_api_token=os.getenv("KASPI_API_TOKEN", "").strip() or None,
             kaspi_poll_seconds=int(os.getenv("KASPI_POLL_SECONDS", "300")),
             kaspi_sync_from=_parse_date(os.getenv("KASPI_SYNC_FROM", "")),
+            kaspi_pricelist_file_id=os.getenv("KASPI_PRICELIST_FILE_ID", "").strip() or None,
+            kaspi_merchant_id=os.getenv("KASPI_MERCHANT_ID", "").strip() or None,
+            kaspi_company=os.getenv("KASPI_COMPANY", "").strip(),
+            kaspi_store_id=os.getenv("KASPI_STORE_ID", "").strip() or "PP1",
+            kaspi_pricelist_seconds=int(os.getenv("KASPI_PRICELIST_SECONDS", "300")),
         )
 
 
