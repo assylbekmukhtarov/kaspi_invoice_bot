@@ -3,6 +3,7 @@ from __future__ import annotations
 привязка Kaspi SKU к ID товара и команды /kaspi, /uvedomleniya."""
 import asyncio
 import datetime
+import datetime as dt
 import hashlib
 import html
 import logging
@@ -19,6 +20,7 @@ from .access import OWNER
 from .config import Settings
 from .inventory import format_money, format_qty
 from .inventory_handlers import _role, get_access
+from .sheet_journal import JOURNAL, aread_rows
 
 if TYPE_CHECKING:
     from .kaspi_sync import CancelNote, KaspiSync, NewOrderNote, SyncReport, UnmappedNote
@@ -243,24 +245,76 @@ async def _owner_cb(cb: types.CallbackQuery, settings: Settings) -> "KaspiSync |
     return sync
 
 
+STATE_LABELS = {
+    "NEW": "новый", "SIGN_REQUIRED": "на подписании", "PICKUP": "самовывоз",
+    "DELIVERY": "своя доставка", "KASPI_DELIVERY": "Kaspi Доставка", "ARCHIVE": "архив",
+}
+
+
+def order_bucket(o) -> str:
+    """new — ждёт принятия, work — принят (упаковка/доставка), done — выдан, cancel — отменён/возврат."""
+    if o.cancelled:
+        return "cancel"
+    if o.status == "COMPLETED":
+        return "done"
+    if o.state == "NEW" or o.status == "APPROVED_BY_BANK":
+        return "new"
+    return "work"
+
+
+def format_today(orders: list, recorded: set[str], report: "SyncReport", limit: int = 15) -> str:
+    """Сводка по заказам Kaspi за сегодня для /kaspi."""
+    groups: dict[str, list] = {"new": [], "work": [], "done": [], "cancel": []}
+    for o in orders:
+        groups[order_bucket(o)].append(o)
+    total = sum(o.total for o in orders if not o.cancelled)
+    lines = [
+        f"<b>Заказы Kaspi за сегодня: {len(orders)}</b> · {format_money(total)}",
+        f"🆕 Новые (ждут принятия): {len(groups['new'])}",
+        f"📦 В работе (упаковка, доставка): {len(groups['work'])}",
+        f"✅ Выданы: {len(groups['done'])}",
+        f"↩️ Отменены / возвраты: {len(groups['cancel'])}",
+    ]
+    active = groups["new"] + groups["work"]
+    if active:
+        lines += ["", "<b>Активные заказы:</b>"]
+        for o in active[:limit]:
+            items = ", ".join(f"{html.escape(l.name or l.sku)} × {l.quantity}" for l in o.lines) or "…"
+            mark = "" if o.code in recorded else " · ⚠️ нет в таблице"
+            lines.append(f"№{html.escape(o.code)} {o.created:%H:%M} · {STATE_LABELS.get(o.state, o.state)} · "
+                         f"{format_money(o.total)}\n   {items}{mark}")
+        if len(active) > limit:
+            lines.append(f"…и ещё {len(active) - limit}")
+    missing = [o for o in orders if not o.cancelled and o.code not in recorded]
+    if missing:
+        lines += ["", f"⚠️ Не в таблице: {len(missing)} — это заказы, созданные до запуска бота "
+                      "(бот переносит только новые, чтобы не задвоить уже учтённое)."]
+    lines += ["", f"С прошлой проверки: новых {len(report.new_orders)}, отмен {len(report.cancelled)}, "
+                  f"ждут привязки SKU {len(report.unmapped)}."]
+    return "\n".join(lines)
+
+
 @router.message(Command("kaspi"))
 async def cmd_kaspi(message: types.Message):
     settings = Settings.from_env()
-    if await _owner_message(message, settings) is None:
+    sync = await _owner_message(message, settings)
+    if sync is None:
         return
     await message.answer("Проверяю заказы Kaspi…")
     try:
         report = await run_sync(message.bot, settings)
+        start = dt.datetime.combine(dt.date.today(), dt.time())
+        orders = await sync.api.recent_orders(since=start)
+        active = [o for o in orders if order_bucket(o) in ("new", "work")][:15]
+        if active:
+            await sync.api.fill_lines(active)
+        journal = await aread_rows(settings.inventory_sheet_id, settings.google_service_account_file, JOURNAL)
+        recorded = {str(r.get("Номер заказа Kaspi", "")).strip().lstrip("'") for r in journal}
     except Exception as e:
         log.exception("Ручная проверка заказов Kaspi не удалась")
         await message.answer(f"Не получилось проверить заказы Kaspi:\n{html.escape(str(e) or e.__class__.__name__)}")
         return
-    await message.answer(
-        "Проверка Kaspi готова.\n"
-        f"Новых заказов: {len(report.new_orders)}\n"
-        f"Отмен: {len(report.cancelled)}\n"
-        f"Ждут привязки SKU: {len(report.unmapped)}"
-    )
+    await message.answer(format_today(orders, recorded, report))
 
 
 def _notif_kb() -> types.InlineKeyboardMarkup:

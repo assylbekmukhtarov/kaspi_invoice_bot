@@ -148,7 +148,10 @@ class KaspiApi:
             for state in STATES:
                 for o in await self._orders_in_state(session, state, since, until):
                     result[o.id] = o
-            return sorted(result.values(), key=lambda o: o.created)
+            # Kaspi фильтрует по дате неточно (в ответ попадают и более ранние заказы),
+            # поэтому окно дополнительно проверяем сами по времени создания.
+            return sorted((o for o in result.values() if since <= o.created <= until),
+                          key=lambda o: o.created)
 
     async def fill_lines(self, orders: list[Order]) -> None:
         async with aiohttp.ClientSession(timeout=self.timeout) as session:
